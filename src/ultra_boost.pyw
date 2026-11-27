@@ -1,4 +1,4 @@
-"""Ultra Boost - DPI-aware Windows 0-200% audio booster & speaker-safe DSP controller."""
+"""Ultra Boost - DPI-aware Windows 0-100% independent audio booster & speaker-safe DSP controller."""
 
 import atexit
 import ctypes
@@ -81,7 +81,7 @@ class UltraBoostApp:
         self.engine = UltraBoostEngine(local_dsp_dll=DSP_DLL_PATH)
         atexit.register(self.cleanup)
 
-        self.current_percent = 100
+        self.current_percent = 0
         self.keep_on_top = False
         self.hotkey_thread_id = None
         self.hotkey_ready = threading.Event()
@@ -162,7 +162,7 @@ class UltraBoostApp:
 
         self.val_badge = tk.Label(
             header,
-            text="100%",
+            text="0% (+0.0 dB)",
             fg="#38bdf8",
             bg="#0f172a",
             font=("Segoe UI", 11, "bold"),
@@ -242,7 +242,7 @@ class UltraBoostApp:
         # Slider caption + scale
         self.range_label = tk.Label(
             body,
-            text="System Volume & Safe Boost (0–100% Native • 101–200% Overdrive + Limiter)",
+            text="Independent Boost (0% Normal – 100% Max Safe • Separate from Keyboard Volume)",
             fg="#94a3b8",
             bg="#121318",
             font=("Segoe UI", 8),
@@ -252,7 +252,7 @@ class UltraBoostApp:
         self.slider = tk.Scale(
             body,
             from_=0,
-            to=200,
+            to=100,
             orient="horizontal",
             showvalue=False,
             bg="#121318",
@@ -274,10 +274,10 @@ class UltraBoostApp:
         btn_frame.pack(fill="x", pady=(0, int(12 * scale)))
 
         presets = [
-            ("50% Quiet", 50, "#64748b"),
-            ("100% Normal", 100, "#38bdf8"),
-            ("150% Boost", 150, "#f59e0b"),
-            ("200% Max Safe", 200, "#10b981"),
+            ("0% Off", 0, "#64748b"),
+            ("25% Mild", 25, "#38bdf8"),
+            ("50% Boost", 50, "#f59e0b"),
+            ("100% Max Safe", 100, "#10b981"),
         ]
         for text, val, color in presets:
             tk.Button(
@@ -383,7 +383,7 @@ class UltraBoostApp:
         # Hotkey hint line
         self.hotkey_label = tk.Label(
             body,
-            text="Global Hotkeys: Ctrl+Alt+ +/- (±10%) • Ctrl+Alt+U (Show/Hide) • Ctrl+Alt+Bksp (100%)",
+            text="Global Hotkeys: Ctrl+Alt+ +/- (±10%) • Ctrl+Alt+U (Show/Hide) • Ctrl+Alt+Bksp (0%)",
             fg="#64748b",
             bg="#121318",
             font=("Segoe UI", 7),
@@ -430,18 +430,17 @@ class UltraBoostApp:
         self.root.minsize(final_w, final_h)
 
     def _update_badge(self, pct: int, state: BoostState | None = None) -> None:
-        if pct <= 100:
+        db = state.boost_db if state else 0.0
+        if pct <= 0:
             fg = "#38bdf8"
-            txt = f"{pct}%"
+            txt = "0% (+0.0 dB)"
             slider_color = "#38bdf8"
-        elif pct <= 150:
+        elif pct <= 50:
             fg = "#f59e0b"
-            db = state.boost_db if state else 0.0
             txt = f"{pct}% (+{db:.1f} dB)"
             slider_color = "#f59e0b"
         else:
             fg = "#10b981"
-            db = state.boost_db if state else 0.0
             txt = f"{pct}% (+{db:.1f} dB)"
             slider_color = "#10b981"
 
@@ -460,7 +459,7 @@ class UltraBoostApp:
         self._update_badge(state.percent, state)
 
         st = state.apo_status
-        self.device_label.config(text=f"Output: {st.device_name}")
+        self.device_label.config(text=f"Output: {st.device_name} (Sys {state.windows_percent}%)")
 
         if st.overdrive_ready:
             ceil_db = ceiling_norm_to_db(self.engine.settings.ceiling_norm)
@@ -471,10 +470,10 @@ class UltraBoostApp:
             self.action_btn.pack_forget()
         elif not st.apo_installed:
             self.status_label.config(
-                text="0–100% active • Run setup to unlock 200% + Limiter",
+                text="APO needed for system boost • Run setup to unlock",
                 fg="#fbbf24",
             )
-            self.action_btn.config(text="Enable 200% Engine", bg="#38bdf8")
+            self.action_btn.config(text="Enable Boost Engine", bg="#38bdf8")
             self.action_btn.pack(side="right", padx=(8, 0))
         elif st.enhancements_disabled:
             self.status_label.config(
@@ -609,30 +608,21 @@ class UltraBoostApp:
             elif hk_id == 3:
                 self.toggle_window_visibility()
             elif hk_id == 4:
-                self.set_volume_level(100)
+                self.set_volume_level(0)
         self.root.after(40, self.schedule_hotkey_poll)
 
     def schedule_monitor_check(self) -> None:
-        """Keep slider synced with hardware Fn volume keys and refresh APO readiness."""
+        """Refresh active playback device and APO status cleanly (independent of keyboard volume)."""
         if self.is_closing:
             return
         try:
             if time.monotonic() - self._last_user_action_ts > 0.45:
                 win_pct, muted, status = self.engine.refresh_status()
-                if self.current_percent > 100 and win_pct < 99:
-                    # User lowered hardware Windows volume key -> drop overdrive immediately
-                    state = self.engine.set_level(win_pct, apply_apo=True)
-                    self._apply_ui_state(state, sync_slider=True)
-                elif self.current_percent <= 100 and win_pct != self.current_percent:
-                    self.current_percent = win_pct
-                    state = self.engine.build_state(win_pct, win_pct, muted, status)
-                    self._apply_ui_state(state, sync_slider=True)
-                else:
-                    self._latest_status = status
-                    self._apply_ui_state(
-                        self.engine.build_state(self.current_percent, win_pct, muted, status),
-                        sync_slider=False,
-                    )
+                self._latest_status = status
+                self._apply_ui_state(
+                    self.engine.build_state(self.current_percent, win_pct, muted, status),
+                    sync_slider=False,
+                )
         except Exception:
             pass
         self.root.after(1500, self.schedule_monitor_check)
