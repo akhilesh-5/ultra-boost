@@ -1,0 +1,6 @@
+# Core runtime uses Python 3.10+ standard library (tkinter, ctypes, winreg, math) and built-in
+# Windows DLLs (user32.dll, kernel32.dll, ole32.dll, shcore.dll, shell32.dll).
+# Native DSP VST2 plugin (native/ultra_boost_dsp.dll) is statically linked with zero extra runtime DLLs.
+
+# Optional: only needed if regenerating assets/ultra_boost.ico via assets/generate_icon.py
+Pillow>=10.0.0
