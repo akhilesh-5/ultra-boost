@@ -180,22 +180,38 @@ class TestAudioEngine(unittest.TestCase):
     def test_clamp_and_vlc_curve_math(self) -> None:
         self.assertEqual(clamp_percent(-10), 0)
         self.assertEqual(clamp_percent(0), 0)
+        self.assertEqual(clamp_percent(50), 50)
         self.assertEqual(clamp_percent(100), 100)
-        self.assertEqual(clamp_percent(200), 200)
-        self.assertEqual(clamp_percent(260), 200)
-        self.assertEqual(UltraBoostEngine.clamp_percent(300), 200)
+        self.assertEqual(clamp_percent(260), 100)
+        self.assertEqual(UltraBoostEngine.clamp_percent(150), 100)
 
-        self.assertAlmostEqual(boost_percent_to_multiplier(50), 1.0, places=5)
-        self.assertAlmostEqual(boost_percent_to_multiplier(100), 1.0, places=5)
-        self.assertAlmostEqual(boost_percent_to_multiplier(150), 3.375, places=4)
-        self.assertAlmostEqual(boost_percent_to_multiplier(200), 8.0, places=4)
+        self.assertAlmostEqual(boost_percent_to_multiplier(0), 1.0, places=5)
+        self.assertAlmostEqual(boost_percent_to_multiplier(50), 3.375, places=4)
+        self.assertAlmostEqual(boost_percent_to_multiplier(100), 8.0, places=4)
 
-        self.assertAlmostEqual(boost_percent_to_db(100), 0.0, places=5)
-        self.assertAlmostEqual(boost_percent_to_db(200), 20.0 * math.log10(8.0), places=3)
-        self.assertAlmostEqual(boost_percent_to_param(100), 0.0, places=5)
-        self.assertAlmostEqual(boost_percent_to_param(150), 0.5, places=5)
-        self.assertAlmostEqual(boost_percent_to_param(200), 1.0, places=5)
+        self.assertAlmostEqual(boost_percent_to_db(0), 0.0, places=5)
+        self.assertAlmostEqual(boost_percent_to_db(100), 20.0 * math.log10(8.0), places=3)
+        self.assertAlmostEqual(boost_percent_to_param(0), 0.0, places=5)
+        self.assertAlmostEqual(boost_percent_to_param(50), 0.5, places=5)
+        self.assertAlmostEqual(boost_percent_to_param(100), 1.0, places=5)
         self.assertAlmostEqual(ceiling_norm_to_db(0.80), -1.0, places=4)
+
+    def test_independent_from_windows_master_volume(self) -> None:
+        engine = UltraBoostEngine()
+        called = False
+
+        def _forbid(*_args, **_kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("UltraBoostEngine must not alter Windows master volume")
+
+        engine.endpoint.set_master_percent = _forbid  # type: ignore[method-assign]
+        init_state = engine.sync_initial_level()
+        self.assertEqual(init_state.percent, 0)
+        state_full = engine.set_level(100, apply_apo=False)
+        self.assertEqual(state_full.percent, 100)
+        self.assertAlmostEqual(state_full.gain_multiplier, 8.0, places=4)
+        self.assertFalse(called)
 
     def test_ctypes_prototypes_and_guid_size(self) -> None:
         self.assertEqual(ctypes.sizeof(GUID), 16)
@@ -208,13 +224,13 @@ class TestAudioEngine(unittest.TestCase):
 
     def test_apo_config_rendering(self) -> None:
         settings = DspSettings(smart_agc=True, anti_harsh=True, bass_guard=True, ceiling_norm=0.80)
-        vst_txt = EqualizerApoBridge.build_dsp_config_text(200, settings, use_vst=True)
+        vst_txt = EqualizerApoBridge.build_dsp_config_text(100, settings, use_vst=True)
         self.assertIn('VSTPlugin: Library "ultra_boost_dsp.dll"', vst_txt)
         self.assertIn("Boost 1.0000", vst_txt)
         self.assertIn("Ceiling 0.8000", vst_txt)
         self.assertIn("Bypass 0.0000", vst_txt)
 
-        fallback_txt = EqualizerApoBridge.build_dsp_config_text(200, settings, use_vst=False)
+        fallback_txt = EqualizerApoBridge.build_dsp_config_text(100, settings, use_vst=False)
         self.assertIn("Filter: ON HP Fc 65 Hz", fallback_txt)
         self.assertIn("Preamp: +12.00 dB", fallback_txt)
 
