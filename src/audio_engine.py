@@ -14,8 +14,8 @@ ole32 = ctypes.WinDLL("ole32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
 MIN_PERCENT = 0
-NORMAL_PERCENT = 100
-MAX_PERCENT = 200
+DEFAULT_PERCENT = 0
+MAX_PERCENT = 100
 
 S_OK = 0
 S_FALSE = 1
@@ -171,21 +171,21 @@ setup_prototypes()
 
 
 def clamp_percent(percent: int) -> int:
-    """Clamp target volume percentage within [0, 200]."""
+    """Clamp target boost percentage within [0, 100]."""
     return max(MIN_PERCENT, min(MAX_PERCENT, int(percent)))
 
 
 def boost_percent_to_multiplier(percent: int) -> float:
-    """Compute VLC-style cubic digital amplification factor for percentages > 100%."""
+    """Compute VLC-style cubic digital amplification factor for [0%, 100%] boost (1.0x to 8.0x)."""
     pct = clamp_percent(percent)
-    if pct <= NORMAL_PERCENT:
+    if pct <= MIN_PERCENT:
         return 1.0
-    ratio = pct / 100.0
+    ratio = 1.0 + (pct / 100.0)
     return ratio * ratio * ratio
 
 
 def boost_percent_to_db(percent: int) -> float:
-    """Compute boost gain in dB for percentages above 100% (up to +18.06 dB at 200%)."""
+    """Compute boost gain in dB for [0%, 100%] boost (0.0 dB to +18.06 dB)."""
     mult = boost_percent_to_multiplier(percent)
     if mult <= 1.0:
         return 0.0
@@ -193,11 +193,9 @@ def boost_percent_to_db(percent: int) -> float:
 
 
 def boost_percent_to_param(percent: int) -> float:
-    """Map [100%, 200%] into VST2 Boost parameter range [0.0, 1.0]."""
+    """Map [0%, 100%] independent boost into VST2 Boost parameter range [0.0, 1.0]."""
     pct = clamp_percent(percent)
-    if pct <= NORMAL_PERCENT:
-        return 0.0
-    return max(0.0, min(1.0, (pct - NORMAL_PERCENT) / float(MAX_PERCENT - NORMAL_PERCENT)))
+    return max(0.0, min(1.0, pct / float(MAX_PERCENT)))
 
 
 def ceiling_norm_to_db(ceiling_norm: float) -> float:
@@ -564,10 +562,10 @@ class EqualizerApoBridge:
         gain_db = boost_percent_to_db(pct)
 
         if use_vst:
-            bypass = not settings.dsp_enabled and pct <= NORMAL_PERCENT
+            bypass = not settings.dsp_enabled and pct <= MIN_PERCENT
             lines = [
                 "# Managed automatically by Ultra Boost — do not edit manually",
-                f"# Level: {pct}% (+{gain_db:.2f} dB) | Ceiling: {ceiling_norm_to_db(settings.ceiling_norm):.1f} dBFS",
+                f"# Boost: {pct}% (+{gain_db:.2f} dB) | Ceiling: {ceiling_norm_to_db(settings.ceiling_norm):.1f} dBFS",
                 (
                     f'VSTPlugin: Library "{DSP_DLL_NAME}" '
                     f"Boost {boost_param:.4f} "
@@ -585,7 +583,7 @@ class EqualizerApoBridge:
         lines = [
             "# Managed automatically by Ultra Boost (fallback mode: copy native DLL for lookahead limiting)",
         ]
-        if settings.bass_guard and (pct > NORMAL_PERCENT or settings.dsp_enabled):
+        if settings.bass_guard and (pct > MIN_PERCENT or settings.dsp_enabled):
             lines.append("Filter: ON HP Fc 65 Hz")
         if safe_fallback_db > 0.01:
             lines.append(f"Preamp: +{safe_fallback_db:.2f} dB")
@@ -672,29 +670,33 @@ class EqualizerApoBridge:
 
 
 class UltraBoostEngine:
-    """Unified 0%-200% Windows audio booster combining Core Audio and Speaker-Safe APO DSP."""
+    """Independent 0%-100% digital booster (0 to +18.06 dB) with Speaker-Safe APO DSP."""
 
     MIN_PERCENT = MIN_PERCENT
-    NORMAL_PERCENT = NORMAL_PERCENT
+    DEFAULT_PERCENT = DEFAULT_PERCENT
     MAX_PERCENT = MAX_PERCENT
 
     def __init__(self, local_dsp_dll: str | None = None) -> None:
         self.endpoint = CoreAudioEndpoint()
         self.apo = EqualizerApoBridge(local_dsp_dll=local_dsp_dll)
         self.settings = DspSettings()
-        self.current_percent = self.NORMAL_PERCENT
+        self.current_percent = self.DEFAULT_PERCENT
         self._cached_status: ApoStatus | None = None
+        self._last_win_pct = 100
+        self._last_muted = False
 
     @classmethod
     def clamp_percent(cls, percent: int) -> int:
-        """Clamp target volume percentage within [0, 200]."""
+        """Clamp target boost percentage within [0, 100]."""
         return clamp_percent(percent)
 
     def refresh_status(self) -> tuple[int, bool, ApoStatus]:
-        """Poll current Windows master volume, mute state, and Equalizer APO health."""
+        """Poll read-only Windows master volume, mute state, and Equalizer APO health."""
         win_pct, muted, guid, name = self.endpoint.get_snapshot()
         status = self.apo.inspect_status(guid, name)
         self._cached_status = status
+        self._last_win_pct = win_pct
+        self._last_muted = muted
         return win_pct, muted, status
 
     def build_state(self, percent: int, win_pct: int, muted: bool, status: ApoStatus) -> BoostState:
@@ -710,20 +712,17 @@ class UltraBoostEngine:
         )
 
     def sync_initial_level(self) -> BoostState:
-        """Initialize UI level safely from actual Windows system volume without volume spikes."""
+        """Start cleanly at 0% extra boost without altering Windows or keyboard volume."""
         win_pct, muted, status = self.refresh_status()
-        self.current_percent = win_pct
+        self.current_percent = self.DEFAULT_PERCENT
         if status.apo_installed and status.config_writable:
             self.apo.write_dsp_config(status, self.current_percent, self.settings)
         return self.build_state(self.current_percent, win_pct, muted, status)
 
     def set_level(self, percent: int, apply_apo: bool = True) -> BoostState:
-        """Apply target volume [0..200]%: 0..100 native Windows, 101..200 APO + limiter."""
+        """Apply independent boost [0..100]% without touching Windows master volume."""
         target = clamp_percent(percent)
         self.current_percent = target
-
-        win_target = min(NORMAL_PERCENT, target)
-        win_pct = self.endpoint.set_master_percent(win_target, unmute_if_positive=(target > 0))
 
         status = self._cached_status
         if status is None:
@@ -732,7 +731,7 @@ class UltraBoostEngine:
         if apply_apo and status.apo_installed and status.config_writable:
             self.apo.write_dsp_config(status, target, self.settings)
 
-        return self.build_state(target, win_pct, False if target > 0 else True, status)
+        return self.build_state(target, self._last_win_pct, self._last_muted, status)
 
     def apply_dsp_only(self) -> BoostState:
         """Write updated DSP safety parameters without touching Windows master volume."""
@@ -742,9 +741,9 @@ class UltraBoostEngine:
         return self.build_state(self.current_percent, win_pct, muted, status)
 
     def restore_and_close(self) -> None:
-        """Reset digital pre-amp boost cleanly back to 0 dB while preserving safe Windows volume."""
+        """Reset digital pre-amp boost cleanly back to 0% without touching Windows volume."""
         try:
-            win_pct, _, status = self.refresh_status()
+            _, _, status = self.refresh_status()
             if status.apo_installed and status.config_writable:
                 bypass_settings = DspSettings(
                     smart_agc=self.settings.smart_agc,
@@ -753,6 +752,6 @@ class UltraBoostEngine:
                     ceiling_norm=self.settings.ceiling_norm,
                     dsp_enabled=False,
                 )
-                self.apo.write_dsp_config(status, min(NORMAL_PERCENT, win_pct), bypass_settings)
+                self.apo.write_dsp_config(status, self.MIN_PERCENT, bypass_settings)
         except Exception:
             pass
