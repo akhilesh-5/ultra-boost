@@ -63,7 +63,7 @@ foreach ($LinkPath in $Shortcuts) {
     $Sc.TargetPath = $PythonwPath
     $Sc.Arguments = "`"$AppScript`""
     $Sc.WorkingDirectory = $RepoRoot
-    $Sc.Description = "Ultra Boost - 0-200% Speaker-Safe Windows Volume Booster"
+    $Sc.Description = "Ultra Boost - 0-100% Independent Speaker-Safe Audio Booster"
     if (Test-Path $IconPath) {
         $Sc.IconLocation = "$IconPath,0"
     }
@@ -77,6 +77,6 @@ Write-Host "Installation complete!"
 Write-Host "Ultra Boost runs only when you launch it (not added to Windows Startup)."
 if (-not $ApoReady) {
     Write-Host ""
-    Write-Host "[NOTE] For system-wide 101-200% boost + lookahead speaker limiter:"
-    Write-Host "       Launch Ultra Boost and click 'Enable 200% Engine', or run setup_apo.ps1."
+    Write-Host "[NOTE] For system-wide 0-100% (+18 dB) boost + lookahead speaker limiter:"
+    Write-Host "       Launch Ultra Boost and click 'Enable Boost Engine', or run setup_apo.ps1."
 }
